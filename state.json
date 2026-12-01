@@ -782,5 +782,18 @@
     "url": "https://direct-editeurs.fr/magazine/17078_picsou-magazine-hs-souvenirs-du-klondike-rev_1",
     "inducks_url": null,
     "detected_at": "2026-11-13T14:29:38.124823"
+  },
+  "glenat:9782344079775": {
+    "title": "La Grande Histoire de Picsou - Tome 05",
+    "serie": "La Grande Histoire de Picsou par Don Rosa",
+    "date_parution": "03/03/2027",
+    "prix": "19.00",
+    "pages": 208,
+    "url": "https://www.glenat.com/glenat-disney/la-grande-histoire-de-picsou-tome-05-9782344079775/",
+    "cover_url": "https://media.hachette.fr/fit-in/500x500/imgArticle/GLENAT/2026/9782344079775-001-X.jpeg?source=web",
+    "announced_at": "2026-12-01T10:32:31.653308",
+    "released_at": null,
+    "detected_at": "2026-12-01T10:32:31.653308",
+    "message_id": "1577271177074839605"
   }
 }
