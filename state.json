@@ -201,13 +201,47 @@
   },
   "19064": {
     "name": "Les Incontournables (REV)",
-    "numero": "5H",
-    "date_mise_en_vente": "02/09/2026",
-    "date_retrait": "02/12/2026",
+    "numero": "6H",
+    "date_mise_en_vente": "02/12/2026",
+    "date_retrait": "03/03/2027",
     "prix": "7,99 €",
-    "url": "https://catalogueproduits.mlp.fr/produit.aspx?tit_code=CIwncIgFg%2fE%3d&par_num=m6DHeNvi3BE%3d",
-    "inducks_url": "https://inducks.org/issue.php?c=fr%2FLI+++5",
-    "detected_at": "2026-09-02T08:43:46.356027"
+    "url": "https://catalogueproduits.mlp.fr/produit.aspx?tit_code=CIwncIgFg%2fE%3d&par_num=B6hY%2bdoTkz0%3d",
+    "inducks_url": "https://inducks.org/issue.php?c=fr%2FLI+++6",
+    "detected_at": "2026-12-02T08:37:37.304744",
+    "message_id": "1577604639774351473",
+    "cover_pending": true,
+    "pending_payload": {
+      "content": "🔁 **Remis en vente !** — Les Incontournables",
+      "embeds": [
+        {
+          "title": "🏛️ Les Incontournables (REV) N°6H",
+          "url": "https://catalogueproduits.mlp.fr/produit.aspx?tit_code=CIwncIgFg%2fE%3d&par_num=B6hY%2bdoTkz0%3d",
+          "color": 8421504,
+          "fields": [
+            {
+              "name": "📅 En kiosque depuis",
+              "value": "02/12/2026",
+              "inline": true
+            },
+            {
+              "name": "🗓️ Jusqu'au",
+              "value": "03/03/2027",
+              "inline": true
+            },
+            {
+              "name": "💶 Prix",
+              "value": "7,99 €",
+              "inline": true
+            }
+          ],
+          "footer": {
+            "text": "Source : catalogueproduits.mlp.fr"
+          },
+          "timestamp": "2026-12-02T08:37:36.435097",
+          "description": "[📋 Sommaire sur Inducks](https://inducks.org/issue.php?c=fr%2FLI+++6)"
+        }
+      ]
+    }
   },
   "18262": {
     "name": "SPG HS Super Donald Géant (REV)",
@@ -683,9 +717,9 @@
     "date_parution": "02/12/2026",
     "prix": "19.00",
     "url": "https://www.glenat.com/glenat-disney/what-if-9782344078440/",
-    "cover_url": null,
+    "cover_url": "https://media.hachette.fr/fit-in/500x500/imgArticle/GLENAT/2026/9782344078440-001-X.jpeg?source=web&v=eb772f02508719184a88541a7b445dce",
     "announced_at": "2026-09-01T07:37:38.433560",
-    "released_at": null,
+    "released_at": "2026-12-02T08:37:44.417163",
     "detected_at": "2026-09-01T07:37:38.433560"
   },
   "15420": {
