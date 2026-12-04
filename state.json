@@ -245,13 +245,13 @@
   },
   "18262": {
     "name": "SPG HS Super Donald Géant (REV)",
-    "numero": "5H",
-    "date_mise_en_vente": "02/09/2026",
-    "date_retrait": "06/12/2026",
+    "numero": "6H",
+    "date_mise_en_vente": "04/12/2026",
+    "date_retrait": "09/03/2027",
     "prix": "8,50 €",
-    "url": "https://direct-editeurs.fr/magazine/18262_super-donald-geant-hs-rev_5",
-    "inducks_url": "https://inducks.org/issue.php?c=fr%2FSPGHS+D5",
-    "detected_at": "2026-09-02T08:43:45.001783"
+    "url": "https://direct-editeurs.fr/magazine/18262_super-donald-geant-hs-rev_6",
+    "inducks_url": "https://inducks.org/issue.php?c=fr%2FSPGHS+D6",
+    "detected_at": "2026-12-04T10:31:55.816784"
   },
   "14016": {
     "name": "Super Picsou Géant",
@@ -603,13 +603,13 @@
   },
   "12228": {
     "name": "SUPER PICSOU GÉANT HS DOUBLE DUCK",
-    "numero": "3H",
-    "date_mise_en_vente": "16/10/2026",
-    "date_retrait": "19/01/2027",
+    "numero": "4H",
+    "date_mise_en_vente": "04/12/2026",
+    "date_retrait": "09/03/2027",
     "prix": "6,99 €",
-    "url": "https://direct-editeurs.fr/magazine/12228_super-picsou-geant-hs-double-duck_3",
+    "url": "https://direct-editeurs.fr/magazine/12228_super-picsou-geant-hs-double-duck_4",
     "inducks_url": null,
-    "detected_at": "2026-10-16T06:56:38.828336"
+    "detected_at": "2026-12-04T10:31:47.576337"
   },
   "glenat:9782344075197": {
     "title": "Les Âges d'or de Donald - Tome 03",
