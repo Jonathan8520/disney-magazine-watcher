@@ -41,13 +41,13 @@
   },
   "14067": {
     "name": "Journal de Mickey",
-    "numero": "3884-3885",
-    "date_mise_en_vente": "25/11/2026",
-    "date_retrait": "09/12/2026",
-    "prix": "4,90 €",
-    "url": "https://direct-editeurs.fr/magazine/14067_le-journal-de-mickey_3884-3885",
-    "inducks_url": "https://inducks.org/issue.php?c=fr%2FJM+3884-85",
-    "detected_at": "2026-11-25T12:26:44.588393"
+    "numero": "3886-3887",
+    "date_mise_en_vente": "09/12/2026",
+    "date_retrait": null,
+    "prix": "4.9 €",
+    "url": "https://direct-editeurs.fr/magazine/14067_le-journal-de-mickey_3886",
+    "inducks_url": "https://inducks.org/issue.php?c=fr%2FJM+3886-87",
+    "detected_at": "2026-12-09T06:24:54.511006"
   },
   "15528": {
     "name": "Mickey Junior",
