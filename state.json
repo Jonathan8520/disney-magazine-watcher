@@ -644,13 +644,15 @@
   },
   "12010": {
     "name": "Journal de Mickey HS 100% BD",
-    "numero": "3H",
-    "date_mise_en_vente": "22/10/2026",
-    "date_retrait": "17/12/2026",
+    "numero": "4H",
+    "date_mise_en_vente": "19/12/2026",
+    "date_retrait": "13/02/2027",
     "prix": "5,50 €",
-    "url": "https://direct-editeurs.fr/magazine/12010_le-journal-de-mickey-hs-100--bd_3",
-    "inducks_url": "https://inducks.org/issue.php?c=fr%2FJMHS100BD+3",
-    "detected_at": "2026-10-22T09:57:34.961138"
+    "url": "https://catalogueproduits.mlp.fr/produit.aspx?tit_code=nJ3iK7UFpCk%3d&par_num=PUgu2bwXqc0%3d",
+    "inducks_url": "https://inducks.org/issue.php?c=fr%2FJMHS100BD+4",
+    "detected_at": "2026-12-22T14:07:15.105697",
+    "message_id": "1584935348545396797",
+    "de_pending": true
   },
   "11047": {
     "name": "LE JOURNAL DE MICKEY HS COLLECTION MYTHOLOGIE REV",
