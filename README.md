@@ -60,6 +60,7 @@ Dans l'onglet **Actions** → **Disney Magazine Watcher** → **Run workflow**
 
 - Le script tourne **toutes les heures** (à la minute 0)
 - Il interroge `direct-editeurs.fr` puis complète avec `catalogueproduits.mlp.fr` pour découvrir tous les magazines Disney actifs (DE n'étant pas exhaustif)
+- DE peut avoir plusieurs jours de retard : si MLP a déjà une parution plus récente du même titre, c'est celle de MLP qui est notifiée ; quand DE la publie à son tour, le message est **édité en silence** avec ses infos (lien, date, couverture)
 - Il compare le numéro actuel avec le dernier connu (stocké dans `state.json` sur la branche `datas`)
 - Pour chaque nouveau numéro détecté, il interroge MLP pour récupérer la date de relève prévisionnelle (« Jusqu'au »)
 - Notification Discord avec titre, numéro, prix, date de parution, date de relève et couverture en grand

@@ -221,6 +221,46 @@ def get_session():
         _session.get(SEARCH_URL, timeout=15)
     return _session
 
+# ── Numéros de parution ───────────────────────────────────────────────────────
+def issue_range(numero):
+    """Bornes numériques d'un numéro : "4H" → (4, 4), "3886-3887" → (3886, 3887),
+    None si le numéro ne commence pas par un chiffre."""
+    m = re.match(r"(\d+)(?:-(\d+))?", numero or "")
+    return (int(m.group(1)), int(m.group(2) or m.group(1))) if m else None
+
+def same_issue(a, b):
+    """True si deux libellés désignent la même parution. DE et MLP ne mettent pas
+    les mêmes suffixes ("598" / "598S", "77H" / "77", "3886-3887" / "3886H") : une
+    comparaison de chaînes renotifierait un numéro dès que la source change."""
+    ra, rb = issue_range(a), issue_range(b)
+    if ra is None or rb is None:
+        return a == b
+    return ra[0] <= rb[1] and rb[0] <= ra[1]
+
+def _parse_fr(d):
+    """"JJ/MM/AAAA" → date, ou None si absente ou illisible."""
+    try:
+        dd, mm, yy = d.split("/")
+        return datetime(int(yy), int(mm), int(dd)).date()
+    except (AttributeError, ValueError):
+        return None
+
+def is_older_issue(info, known):
+    """True si `info` est une parution antérieure à `known` (entrée du state) :
+    numéro plus petit ET date plus ancienne. Les deux critères sont nécessaires,
+    un numéro plus petit mais plus récent étant une numérotation repartie à 1."""
+    ri, rk = issue_range(info.get("numero")), issue_range(known.get("numero"))
+    di, dk = _parse_fr(info.get("date_mise_en_vente")), _parse_fr(known.get("date_mise_en_vente"))
+    return bool(ri and rk and di and dk and ri[0] < rk[0] and di < dk)
+
+def canonical_numero(codif, numero):
+    """Bi-issue : réécrit la forme simple "N" (ou "NH" chez MLP) en "N-(N+1)"."""
+    m = re.match(r"(\d+)[A-Z]*$", numero or "")
+    if codif in BI_ISSUE_CODIFS and m:
+        n = int(m.group(1))
+        return f"{n}-{n + 1}"
+    return numero
+
 # ── Parsing ───────────────────────────────────────────────────────────────────
 def parse_block(block):
     """Extrait codif/numéro/date/cover/url/slug d'un bloc <div class='info-mag'>."""
@@ -304,25 +344,48 @@ def discover_de():
     # Bi-issue : si le plus récent est sous forme simple "N", on le réécrit en
     # "N-(N+1)" (l'URL reste sur la page simple, c'est la page réellement publiée).
     for codif, info in picked.items():
-        if codif in BI_ISSUE_CODIFS and info.get("numero") and "-" not in info["numero"]:
-            m = re.match(r"(\d+)$", info["numero"])
-            if m:
-                n = int(m.group(1))
-                info["numero"] = f"{n}-{n + 1}"
+        info["numero"] = canonical_numero(codif, info.get("numero"))
     return picked
+
+def prefer_newer_mlp(de_results, mlp_index):
+    """DE peut avoir plusieurs jours de retard (JdM HS 100% BD n°4 en kiosque et
+    chez MLP alors que DE en était encore au n°3) : quand la liste MLP annonce une
+    parution différente, plus récente et déjà en vente, c'est elle qu'on retient.
+    La liste étant déjà téléchargée par la découverte, on ne charge une fiche
+    produit que pour les titres réellement en retard."""
+    today = datetime.now(QUIET_TZ).date()
+    for codif, info in de_results.items():
+        numero, date = mlp_index.get(codif, (None, None))
+        d_mlp, d_de = _parse_fr(date), _parse_fr(info.get("date_mise_en_vente"))
+        if not numero or not d_mlp or d_mlp > today or (d_de and d_mlp <= d_de) \
+                or same_issue(numero, info.get("numero")):
+            continue
+        mlp_info = fetch_mlp_product(codif)
+        if not mlp_info or not same_issue(mlp_info.get("numero"), numero):
+            continue
+        print(f"  ⏩ {codif} ({info.get('site_name')}) — DE en retard "
+              f"(n°{info.get('numero')}), MLP a le n°{mlp_info['numero']}")
+        mlp_info["numero"] = canonical_numero(codif, mlp_info["numero"])
+        # Le libellé DE est complet, celui de MLP abrégé et tronqué.
+        mlp_info["site_name"] = info.get("site_name") or mlp_info["site_name"]
+        # Le message sera complété quand DE publiera ce numéro (update_from_de).
+        mlp_info["de_pending"] = True
+        de_results[codif] = mlp_info
 
 def discover(state=None):
     """Découverte hybride : Direct Éditeurs (riche, structuré) + MLP en complément
     pour les magazines que DE n'indexe pas (ex: Picsou Soir, Destin de Picsou).
-    Les codifs uniquement présents sur MLP sont enrichis via fetch_mlp_product.
+    Les codifs uniquement présents sur MLP sont enrichis via fetch_mlp_product, et
+    ceux dont DE n'a pas encore le dernier numéro sont repris de MLP.
 
     `state` sert de mémoire : les codifs déjà connus (déjà notifiés) échappent au
     garde-fou Disney, et les codifs écartés y sont mémorisés (cache négatif)."""
     state = {} if state is None else state
     de_results = discover_de()
-    mlp_codifs = discover_mlp()
+    mlp_index = discover_mlp()
     for fam in MLP_FAMILIES:
-        mlp_codifs |= discover_mlp_family(fam)
+        mlp_index.update(discover_mlp_family(fam))
+    mlp_codifs = set(mlp_index)
     # Retire les codifs blacklistés (liste manuelle + cache négatif), DE comme MLP.
     skip = SKIP_CODIFS | set(state.get(NOT_DISNEY_KEY, {}))
     for codif in skip:
@@ -347,6 +410,8 @@ def discover(state=None):
         print(f"  🚫 {codif} ({info.get('site_name')}) — non-Disney, ignoré (DE)")
         forget_codif(state, codif, info.get("site_name"))
         de_results.pop(codif)
+
+    prefer_newer_mlp(de_results, mlp_index)
 
     extras = mlp_codifs - de_results.keys()
     if extras:
@@ -483,24 +548,44 @@ def fetch_mlp_product(codif):
         print(f"  ⚠️  Lookup MLP échoué pour codif {codif} : {e}")
         return None
 
+def parse_mlp_results(text):
+    """Extrait {codif: (numéro, date JJ/MM/AAAA)} d'une réponse de recherche MLP.
+    Quand un mot-clé n'a qu'UN résultat (ex: "fantomiald", "castor"), MLP redirige
+    droit sur la fiche produit au lieu d'afficher une liste : on lit alors le
+    titre de sa galerie ("L15190 - FANTOMIALD - n° 40 du 10/11/2026")."""
+    found = {}
+    # Un morceau par produit : un champ absent ne peut pas être pris au suivant.
+    for chunk in re.split(r'<div class="catalogue">', text)[1:]:
+        def field(suffix):
+            m = re.search(rf'<span id="[^"]*_{suffix}">([^<]*)</span>', chunk)
+            return m.group(1).strip() if m else None
+        codif = field("titCode")
+        if codif:
+            found[codif] = (field("parNumero"), (field("dateParution") or "").replace("-", "/"))
+    if not found:
+        m = re.search(r'title="L(\d+) - [^"]* - n° ?(\w+) du (\d{2}/\d{2}/\d{4})"', text)
+        if m:
+            found[m.group(1)] = (m.group(2), m.group(3))
+    return found
+
 def discover_mlp_family(ss_fam):
-    """Liste les magazines MLP d'une sous-famille (ex: D23 = Disney). GET simple,
-    sans ASP.NET viewstate."""
+    """Liste les magazines MLP d'une sous-famille (ex: D23 = Disney), au format de
+    parse_mlp_results. GET simple, sans ASP.NET viewstate."""
     try:
         r = requests.get(MLP_FAMILY_URL.format(ss_fam), headers=HEADERS, timeout=15)
         r.raise_for_status()
-        return set(re.findall(r'<span id="[^"]*_titCode">(\d+)</span>', r.text))
+        return parse_mlp_results(r.text)
     except Exception as e:
         print(f"⚠️  discover_mlp_family({ss_fam}) échoué : {e}")
-        return set()
+        return {}
 
 def discover_mlp():
-    """Recherche MLP par chaque mot-clé, dédoublonne par codif, renvoie un set
-    de codifs. On ne récupère que les identifiants ; les infos détaillées seront
-    ensuite chargées via fetch_mlp_product() pour les codifs MLP-only."""
+    """Recherche MLP par chaque mot-clé, dédoublonne par codif, renvoie
+    {codif: (numéro, date)}. Les infos détaillées seront ensuite chargées via
+    fetch_mlp_product() pour les codifs MLP-only ou en retard chez DE."""
     try:
         s, viewstate = _mlp_session()
-        codifs = set()
+        codifs = {}
         for kw in KEYWORDS:
             data = {
                 "__EVENTTARGET": "",
@@ -514,11 +599,11 @@ def discover_mlp():
                 "ctl00$searchBar$txtMisEnVenteAu": "",
             }
             r = s.post(MLP_URL, data=data, timeout=15, allow_redirects=True)
-            codifs.update(re.findall(r'<span id="[^"]*_titCode">(\d+)</span>', r.text))
+            codifs.update(parse_mlp_results(r.text))
         return codifs
     except Exception as e:
         print(f"⚠️  discover_mlp échoué : {e}")
-        return set()
+        return {}
 
 # ── State ─────────────────────────────────────────────────────────────────────
 # encoding="utf-8" explicite : sans lui Python suit la locale de la plateforme
@@ -660,7 +745,8 @@ def apply_images(payload, images, page_url, bust=False):
             payload["embeds"].append({"url": page_url, "image": {"url": u}})
     return payload
 
-def send_discord(name, emoji, color, info, inducks_code=None, images=None):
+def build_magazine_payload(name, emoji, color, info, inducks_code=None, images=None, timestamp=None):
+    """Construit le message Discord d'un numéro (envoi initial comme édition)."""
     # Les libellés MLP sont en majuscules et tronqués à 30 caractères
     # ("MEILLEURS DES TRESORS DE PICSO") : quand la source est MLP on préfère le
     # nom d'affichage (override si défini, sinon le libellé brut en repli).
@@ -677,7 +763,7 @@ def send_discord(name, emoji, color, info, inducks_code=None, images=None):
         "color": color,
         "fields": [],
         "footer": {"text": f"Source : {source}"},
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": timestamp or datetime.utcnow().isoformat(),
     }
     if inducks_url:
         embed["description"] = f"[📋 Sommaire sur Inducks]({inducks_url})"
@@ -701,11 +787,59 @@ def send_discord(name, emoji, color, info, inducks_code=None, images=None):
     }
     if images is None:  # appel sans sélection préalable : comportement historique
         images = [info["cover_url"]] if info.get("cover_url") else []
-    apply_images(payload, images, info["url"])
+    return apply_images(payload, images, info["url"])
+
+def send_discord(name, emoji, color, info, inducks_code=None, images=None):
+    payload = build_magazine_payload(name, emoji, color, info, inducks_code, images)
     message_id = _post_discord(payload, wait=True)
     print(f"  ✅ Notification Discord envoyée pour {name} n°{info['numero']}"
-          + (f" ({len(images)} images)" if len(images) > 1 else ""))
+          + (f" ({len(images)} images)" if images and len(images) > 1 else ""))
     return message_id, payload
+
+def stop_cover_tracking(st):
+    """Fin du suivi de couverture. L'id du message est conservé s'il sert encore
+    à compléter la notif quand DE publiera le numéro."""
+    st.pop("cover_pending", None)
+    st.pop("pending_payload", None)
+    if not st.get("de_pending"):
+        st.pop("message_id", None)
+
+def update_from_de(st, name, emoji, color, info, inducks_code=None):
+    """Notif partie de MLP parce que DE était en retard : maintenant que DE a
+    publié ce même numéro, on ÉDITE le message avec ses infos (lien, date,
+    couverture). Aucune nouvelle notif. Retourne True si le state a changé."""
+    mlp = fetch_mlp_product(info["codif"])
+    if not mlp or not same_issue(mlp.get("numero"), info["numero"]):
+        mlp = {}
+    # DE n'a pas la date de retrait et son prix est parfois faux : MLP prime.
+    info["date_retrait"] = mlp.get("date_retrait") or st.get("date_retrait")
+    info["prix"] = mlp.get("prix") or st.get("prix") or info.get("prix")
+    images = collect_images([info.get("cover_url"), mlp.get("cover_url")], mlp.get("extra_images") or [])
+    if not images and not st.get("cover_pending"):
+        return False  # raté passager : ne pas effacer l'image déjà affichée
+    payload = build_magazine_payload(name, emoji, color, info, inducks_code, images,
+                                     timestamp=st.get("detected_at"))
+    try:
+        _edit_discord(st["message_id"], payload)
+    except requests.HTTPError as e:
+        if e.response is None or e.response.status_code != 404:
+            print(f"   ❌ Édition Discord échouée (on réessaiera) : {e}")
+            return False
+        print("   ⏹️  Message supprimé, rien à compléter")
+        st.pop("de_pending")
+        stop_cover_tracking(st)
+        return True
+    except (requests.RequestException, RuntimeError) as e:
+        print(f"   ❌ Édition Discord échouée (on réessaiera) : {e}")
+        return False
+    print(f"  ✏️  Message complété avec les infos DE : {name} n°{info['numero']}")
+    st.update({k: info[k] for k in ("numero", "date_mise_en_vente", "date_retrait", "prix", "url")})
+    st.pop("de_pending")
+    if images:
+        stop_cover_tracking(st)
+    else:
+        st["pending_payload"] = payload
+    return True
 
 def reveal_magazine_covers(state, magazines):
     """Notifs magazines parties sans couverture (MLP servait « Visuel en cours de
@@ -720,8 +854,7 @@ def reveal_magazine_covers(state, magazines):
             continue
         def _stop(reason):
             print(f"   ⏹️  {st.get('name')} n°{st.get('numero')} : suivi couverture arrêté ({reason})")
-            for k in ("cover_pending", "pending_payload", "message_id"):
-                st.pop(k, None)
+            stop_cover_tracking(st)
         retrait = st.get("date_retrait")
         try:
             d, m, y = retrait.split("/")
@@ -729,14 +862,14 @@ def reveal_magazine_covers(state, magazines):
         except (AttributeError, ValueError):
             expired = False
         cur = current.get(codif)
-        if expired or (cur and cur.get("numero") and cur["numero"] != st.get("numero")):
+        if cur and is_older_issue(cur, st):
+            cur = None  # DE en retard : ni nouveau numéro, ni la bonne couverture
+        if expired or (cur and cur.get("numero") and not same_issue(cur["numero"], st.get("numero"))):
             _stop("relevé" if expired else "nouveau numéro")
             updated = True
             continue
-        base = re.match(r"\d+", st.get("numero") or "")
         mlp = fetch_mlp_product(codif)
-        mlp_ok = mlp and base and re.match(r"\d+", mlp.get("numero") or "") \
-                 and re.match(r"\d+", mlp["numero"]).group(0) == base.group(0)
+        mlp_ok = mlp and same_issue(mlp.get("numero"), st.get("numero"))
         primary = ([cur.get("cover_url")] if cur else []) + ([mlp.get("cover_url")] if mlp_ok else [])
         extras = (list(cur.get("extra_images") or []) if cur else []) + (list(mlp.get("extra_images") or []) if mlp_ok else [])
         images = collect_images(primary, extras)
@@ -753,8 +886,7 @@ def reveal_magazine_covers(state, magazines):
                 print(f"   ❌ Édition Discord échouée (on réessaiera) : {e}")
             continue
         print(f"   ✏️  Couverture ajoutée : {st.get('name')} n°{st.get('numero')} ({len(images)} images)")
-        for k in ("cover_pending", "pending_payload", "message_id"):
-            st.pop(k, None)
+        stop_cover_tracking(st)
         updated = True
     return updated
 
@@ -982,13 +1114,6 @@ def check_glenat(state):
     now = datetime.utcnow().isoformat()
     updated = False
 
-    def _parse_fr(d):
-        try:
-            dd, mm, yy = d.split("/")
-            return datetime(int(yy), int(mm), int(dd)).date()
-        except (AttributeError, ValueError):
-            return None
-
     for item in items:
         key = GLENAT_KEY_PREFIX + item["ean"]
         live_date = _parse_fr(item.get("date"))
@@ -1112,8 +1237,17 @@ def main():
             continue
 
         last_known = state.get(codif, {}).get("numero")
-        if last_known == numero:
+        if last_known and same_issue(last_known, numero):
             print(f"  ✔️  Pas de changement (n°{numero})")
+            st = state[codif]
+            if st.get("de_pending") and st.get("message_id") and "mlp.fr" not in info["url"]:
+                if update_from_de(st, name, emoji, color, info, ov.get("inducks")):
+                    updated = True
+            continue
+        # Un numéro repris de MLP peut disparaître le temps d'une panne MLP : DE,
+        # en retard, ressort alors l'ancien, qu'il ne faut pas renotifier.
+        if last_known and is_older_issue(info, state[codif]):
+            print(f"  ⏪ n°{numero} antérieur au n°{last_known} déjà connu, ignoré")
             continue
 
         print(f"  🆕 Nouveau numéro : n°{numero} (précédent : {last_known})")
@@ -1124,10 +1258,7 @@ def main():
         # (DE="3858" ou "3858-3859" ↔ MLP="3858H" : même magazine, prix valide ;
         # mais si MLP est en retard et renvoie 3856, on ne mélange pas).
         mlp_info = fetch_mlp_product(codif) if "mlp.fr" not in info["url"] else None
-        def _num_base(s):
-            m = re.match(r"\d+", s or "")
-            return m.group(0) if m else None
-        mlp_match = mlp_info if (mlp_info and _num_base(mlp_info.get("numero")) == _num_base(numero)) else None
+        mlp_match = mlp_info if (mlp_info and same_issue(mlp_info.get("numero"), numero)) else None
         if mlp_match:
             if not info.get("date_retrait"):
                 info["date_retrait"] = mlp_info.get("date_retrait")
@@ -1174,6 +1305,8 @@ def main():
             # Couverture en attente : on garde de quoi éditer le message plus tard.
             state[codif].update({"message_id": message_id, "cover_pending": True,
                                  "pending_payload": payload})
+        if notify and info.get("de_pending") and message_id:
+            state[codif].update({"message_id": message_id, "de_pending": True})
         updated = True
         if notify:
             # Throttle pour rester sous la limite Discord (~5 webhooks/s).
