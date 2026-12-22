@@ -4,7 +4,13 @@ on:
   schedule:
     # Toutes les heures, à la minute 0
     - cron: "0 * * * *"
-  workflow_dispatch: # Permet de lancer manuellement
+  workflow_dispatch: # Lancement manuel, et par cron-job.org (le planning GitHub sert de secours)
+
+# Une seule run à la fois : si deux se chevauchent, la seconde attend la fin de
+# la première et repart du state.json à jour (sinon notification en double)
+concurrency:
+  group: watcher
+  cancel-in-progress: false
 
 jobs:
   check:
