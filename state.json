@@ -207,41 +207,7 @@
     "prix": "7,99 €",
     "url": "https://catalogueproduits.mlp.fr/produit.aspx?tit_code=CIwncIgFg%2fE%3d&par_num=B6hY%2bdoTkz0%3d",
     "inducks_url": "https://inducks.org/issue.php?c=fr%2FLI+++6",
-    "detected_at": "2026-12-02T08:37:37.304744",
-    "message_id": "1577604639774351473",
-    "cover_pending": true,
-    "pending_payload": {
-      "content": "🔁 **Remis en vente !** — Les Incontournables",
-      "embeds": [
-        {
-          "title": "🏛️ Les Incontournables (REV) N°6H",
-          "url": "https://catalogueproduits.mlp.fr/produit.aspx?tit_code=CIwncIgFg%2fE%3d&par_num=B6hY%2bdoTkz0%3d",
-          "color": 8421504,
-          "fields": [
-            {
-              "name": "📅 En kiosque depuis",
-              "value": "02/12/2026",
-              "inline": true
-            },
-            {
-              "name": "🗓️ Jusqu'au",
-              "value": "03/03/2027",
-              "inline": true
-            },
-            {
-              "name": "💶 Prix",
-              "value": "7,99 €",
-              "inline": true
-            }
-          ],
-          "footer": {
-            "text": "Source : catalogueproduits.mlp.fr"
-          },
-          "timestamp": "2026-12-02T08:37:36.435097",
-          "description": "[📋 Sommaire sur Inducks](https://inducks.org/issue.php?c=fr%2FLI+++6)"
-        }
-      ]
-    }
+    "detected_at": "2026-12-02T08:37:37.304744"
   },
   "18262": {
     "name": "SPG HS Super Donald Géant (REV)",
