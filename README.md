@@ -66,6 +66,7 @@ Dans l'onglet **Actions** → **Disney Magazine Watcher** → **Run workflow**
 - Notification Discord avec titre, numéro, prix, date de parution, date de relève et couverture en grand
 - Les couvertures des magazines sont **jointes** au message (et non données en lien), pour ne pas dépendre de la capacité de Discord à aller les chercher chez MLP
 - Quand MLP fournit des visuels supplémentaires (dos, contenu d'un pack, produit offert), ils s'affichent en **galerie** dans le même encadré (jusqu'à 4 images, via des embeds qui partagent le même `url`)
+- Quand ni DE ni MLP n'ont la couverture, elle est cherchée sur `journaux.fr` (rayon Enfant, titre Disney et numéro vérifiés sur la fiche)
 - Si la couverture n'est pas encore publiée (MLP sert « Visuel en cours de publication »), la notif part sans image et le message est **édité en silence** dès que la vraie couverture arrive (suivi arrêté à la relève)
 - En complément, il surveille les **BD Disney chez Glénat** (voir la section dédiée ci-dessus) sur le même webhook
 - Le `state.json` est automatiquement mis à jour et commité sur la branche `datas` (le code reste propre sur `main`)

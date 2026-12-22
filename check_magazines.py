@@ -204,6 +204,13 @@ GLENAT_CDN_COVER = "https://media.hachette.fr/fit-in/500x500/imgArticle/GLENAT/{
 # mag_standby.jpg). MLP le sert tant que l'éditeur n'a pas fourni la couverture :
 # reconnu par son URL ou par son empreinte MD5 s'il arrive via display.aspx.
 MLP_STANDBY_MD5 = "5e57069c8efc070b9d881a4d268b54ea"
+# Idem chez journaux.fr (« Désolé, image introuvable »), servi en HTTP 200.
+JOURNAUX_MISSING_MD5 = "6dbe6047fade4ac09ace10b9a6926c9b"
+# journaux.fr : couvertures de secours quand ni DE ni MLP n'en ont (elles portent
+# un filigrane, d'où le dernier recours). Le plan du site, régénéré chaque nuit,
+# associe chaque fiche à son image, nommée d'après le codif : 19064 → L9064H.jpg.
+JOURNAUX_SITEMAP_URL = "https://www.journaux.fr/sitemap-presse.xml"
+_journaux_sitemap = None
 # Discord affiche au plus 4 images en galerie dans un même encadré.
 MAX_GALLERY = 4
 # Poids total des images jointes à un message (Discord refuse au-delà de 10 Mo).
@@ -743,7 +750,7 @@ def image_ok(url):
         time.sleep(1)
     if r is None or r.status_code != 200 or not r.headers.get("content-type", "").startswith("image/"):
         return False
-    if hashlib.md5(r.content).hexdigest() == MLP_STANDBY_MD5:
+    if hashlib.md5(r.content).hexdigest() in (MLP_STANDBY_MD5, JOURNAUX_MISSING_MD5):
         return False
     _images[url] = (r.content, r.headers["content-type"].split(";")[0].strip().lower())
     return True
@@ -762,6 +769,37 @@ def collect_images(primary, extras):
         if u and u not in out and image_ok(u):
             out.append(u)
     return out
+
+def journaux_cover(codif, numero):
+    """URL de la couverture de ce numéro sur journaux.fr, ou None.
+
+    ⚠️ Ne jamais déduire l'URL du seul codif : le même code sans suffixe peut être
+    un tout autre magazine (L9064H = Les Incontournables, L9064 = presse adulte).
+    On exige donc le rayon Enfant, un titre Disney et le bon numéro."""
+    global _journaux_sitemap
+    if not re.match(r"1\d{4}$", codif):  # « L » remplace le 1 initial du codif
+        return None
+    try:
+        if _journaux_sitemap is None:
+            r = requests.get(JOURNAUX_SITEMAP_URL, headers=HEADERS, timeout=30)
+            r.raise_for_status()
+            _journaux_sitemap = r.text
+        for entry in _journaux_sitemap.split("<url>")[1:]:
+            img = re.search(rf"https://images\.journaux\.fr/articles/1000x1000/(L{codif[1:]}[A-Z]*)\.jpg", entry)
+            loc = re.search(r"<loc>([^<]+/Enfant-4/[^<]+)</loc>", entry)
+            if not img or not loc:
+                continue
+            page = requests.get(html.unescape(loc.group(1)).rstrip("/"), headers=HEADERS, timeout=20)
+            m = re.search(rf'"code":"{img.group(1)}","titre":"([^"]*)","numero":(\d+)', page.text)
+            if m and has_disney_marker(m.group(1)) and same_issue(m.group(2), numero):
+                return img.group(0)
+    except requests.RequestException as e:
+        print(f"  ⚠️  Couverture journaux.fr indisponible pour {codif} : {e}")
+    return None
+
+def find_images(codif, numero, primary, extras):
+    """Images d'un numéro : DE et MLP d'abord, journaux.fr en dernier recours."""
+    return collect_images(primary, extras) or collect_images([journaux_cover(codif, numero)], [])
 
 def apply_images(payload, images, page_url):
     """Place les images dans le payload : la 1re dans l'encadré principal, les
@@ -849,7 +887,8 @@ def update_message(st, name, emoji, color, info, inducks_code=None):
     # DE n'a pas la date de retrait et son prix est parfois faux : MLP prime.
     info["date_retrait"] = mlp.get("date_retrait") or st.get("date_retrait")
     info["prix"] = mlp.get("prix") or st.get("prix") or info.get("prix")
-    images = collect_images([info.get("cover_url"), mlp.get("cover_url")], mlp.get("extra_images") or [])
+    images = find_images(info["codif"], info["numero"], [info.get("cover_url"), mlp.get("cover_url")],
+                         mlp.get("extra_images") or [])
     if not images and not st.get("cover_pending"):
         return False  # raté passager : ne pas effacer l'image déjà affichée
     payload = build_magazine_payload(name, emoji, color, info, inducks_code, images,
@@ -908,7 +947,7 @@ def reveal_magazine_covers(state, magazines):
         mlp_ok = mlp and same_issue(mlp.get("numero"), st.get("numero"))
         primary = ([cur.get("cover_url")] if cur else []) + ([mlp.get("cover_url")] if mlp_ok else [])
         extras = (list(cur.get("extra_images") or []) if cur else []) + (list(mlp.get("extra_images") or []) if mlp_ok else [])
-        images = collect_images(primary, extras)
+        images = find_images(codif, st.get("numero"), primary, extras)
         if not images:
             continue
         payload = apply_images(st["pending_payload"], images, st["pending_payload"]["embeds"][0]["url"])
@@ -1320,7 +1359,7 @@ def main():
             # puis les visuels supplémentaires MLP (dos, contenu des packs…).
             primary = [info.get("cover_url")] + ([mlp_match.get("cover_url")] if mlp_match else [])
             extras = list(info.get("extra_images") or []) + (list(mlp_match.get("extra_images") or []) if mlp_match else [])
-            images = collect_images(primary, extras)
+            images = find_images(codif, numero, primary, extras)
             if not images:
                 print("  ⏳ Couverture pas encore publiée — notif sans image, ajout dès qu'elle arrive")
             try:
