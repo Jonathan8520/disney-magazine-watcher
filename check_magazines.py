@@ -206,6 +206,11 @@ GLENAT_CDN_COVER = "https://media.hachette.fr/fit-in/500x500/imgArticle/GLENAT/{
 MLP_STANDBY_MD5 = "5e57069c8efc070b9d881a4d268b54ea"
 # Discord affiche au plus 4 images en galerie dans un même encadré.
 MAX_GALLERY = 4
+# Poids total des images jointes à un message (Discord refuse au-delà de 10 Mo).
+MAX_UPLOAD = 8 * 1024 * 1024
+UPLOAD_EXT = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp"}
+# Images validées pendant la run : {url: (contenu, type MIME)}, voir image_ok().
+_images = {}
 
 STATE_FILE = "state.json"
 DISCORD_WEBHOOK = os.environ["DISCORD_WEBHOOK"]
@@ -368,7 +373,7 @@ def prefer_newer_mlp(de_results, mlp_index):
         mlp_info["numero"] = canonical_numero(codif, mlp_info["numero"])
         # Le libellé DE est complet, celui de MLP abrégé et tronqué.
         mlp_info["site_name"] = info.get("site_name") or mlp_info["site_name"]
-        # Le message sera complété quand DE publiera ce numéro (update_from_de).
+        # Le message sera complété quand DE publiera ce numéro (update_message).
         mlp_info["de_pending"] = True
         de_results[codif] = mlp_info
 
@@ -621,17 +626,43 @@ def save_state(state):
         json.dump(state, f, indent=2, ensure_ascii=False)
 
 # ── Discord ───────────────────────────────────────────────────────────────────
+def attach_images(payload):
+    """Remplace les liens des images déjà téléchargées par des pièces jointes.
+    Avec un simple lien, c'est Discord qui va chercher l'image, et s'il échoue
+    chez MLP le message reste sans couverture sans qu'on le sache (JdM HS 100% BD
+    n°4). Retourne (payload, fichiers) sans modifier l'original, qui est parfois
+    conservé dans le state. Une image non téléchargée ou trop lourde reste un lien."""
+    payload = json.loads(json.dumps(payload))
+    files, size = {}, 0
+    # Liste complète des pièces jointes : à l'édition, Discord retire les autres.
+    payload["attachments"] = []
+    for embed in payload["embeds"]:
+        content, mime = _images.get(embed.get("image", {}).get("url"), (None, None))
+        if not content or mime not in UPLOAD_EXT or size + len(content) > MAX_UPLOAD:
+            continue
+        i, size = len(files), size + len(content)
+        filename = f"couverture{i + 1}.{UPLOAD_EXT[mime]}"
+        files[f"files[{i}]"] = (filename, content, mime)
+        payload["attachments"].append({"id": i, "filename": filename})
+        embed["image"]["url"] = f"attachment://{filename}"
+    return payload, files
+
 def _discord_request(method, url, payload, params=None):
     """Envoie au webhook en gérant le rate limit Discord (~5 req/s) :
     retry jusqu'à 4 fois en respectant l'en-tête Retry-After."""
+    payload, files = attach_images(payload)
+    body = {"data": {"payload_json": json.dumps(payload)}, "files": files} if files else {"json": payload}
     for _ in range(4):
-        r = requests.request(method, url, json=payload, params=params, timeout=10)
+        r = requests.request(method, url, params=params, timeout=30, **body)
         if r.status_code == 429:
             retry_after = float(r.json().get("retry_after", 1))
             print(f"  ⏳ Rate limit Discord, attente {retry_after:.1f}s")
             time.sleep(retry_after + 0.3)
             continue
         r.raise_for_status()
+        if files:
+            hosted = len(re.findall(r'"image": ?\{"url": ?"https://[^"]*discord[^"]*/attachments/', r.text))
+            print(f"  📎 {hosted}/{len(files)} image(s) hébergée(s) par Discord")
         return r
     raise RuntimeError("Discord rate limit non résolu après plusieurs tentatives")
 
@@ -697,7 +728,8 @@ def build_inducks_url(inducks, numero):
 
 def image_ok(url):
     """True si l'URL renvoie une vraie image : ni erreur, ni le visuel MLP
-    « Visuel en cours de publication »."""
+    « Visuel en cours de publication ». Le contenu est gardé pour être joint au
+    message (voir attach_images)."""
     if not url or "mag_standby" in url:
         return False
     r = None
@@ -711,7 +743,10 @@ def image_ok(url):
         time.sleep(1)
     if r is None or r.status_code != 200 or not r.headers.get("content-type", "").startswith("image/"):
         return False
-    return hashlib.md5(r.content).hexdigest() != MLP_STANDBY_MD5
+    if hashlib.md5(r.content).hexdigest() == MLP_STANDBY_MD5:
+        return False
+    _images[url] = (r.content, r.headers["content-type"].split(";")[0].strip().lower())
+    return True
 
 def collect_images(primary, extras):
     """Image principale = première URL valide de `primary` (DE puis MLP) ;
@@ -728,14 +763,10 @@ def collect_images(primary, extras):
             out.append(u)
     return out
 
-def apply_images(payload, images, page_url, bust=False):
+def apply_images(payload, images, page_url):
     """Place les images dans le payload : la 1re dans l'encadré principal, les
     suivantes dans des embeds « image seule » qui partagent le même `url` →
-    Discord les fusionne en galerie dans l'encadré. `bust` ajoute un paramètre
-    anti-cache (Discord garde en cache l'image déjà vue pour une même URL)."""
-    if bust:
-        tag = f"cb={int(time.time())}"
-        images = [u + ("&" if "?" in u else "?") + tag for u in images]
+    Discord les fusionne en galerie dans l'encadré."""
     main = payload["embeds"][0]
     payload["embeds"] = [main]
     main.pop("image", None)
@@ -801,13 +832,17 @@ def stop_cover_tracking(st):
     à compléter la notif quand DE publiera le numéro."""
     st.pop("cover_pending", None)
     st.pop("pending_payload", None)
-    if not st.get("de_pending"):
+    if st.get("de_pending"):
+        st["cover_done"] = True
+    else:
         st.pop("message_id", None)
+        st.pop("cover_done", None)
 
-def update_from_de(st, name, emoji, color, info, inducks_code=None):
-    """Notif partie de MLP parce que DE était en retard : maintenant que DE a
-    publié ce même numéro, on ÉDITE le message avec ses infos (lien, date,
-    couverture). Aucune nouvelle notif. Retourne True si le state a changé."""
+def update_message(st, name, emoji, color, info, inducks_code=None):
+    """Notif partie de MLP parce que DE était en retard : on ÉDITE le message
+    quand DE publie à son tour ce numéro (lien, date, couverture), ou avant cela
+    si la couverture n'y a pas été jointe. Aucune nouvelle notif. Retourne True
+    si le state a changé."""
     mlp = fetch_mlp_product(info["codif"])
     if not mlp or not same_issue(mlp.get("numero"), info["numero"]):
         mlp = {}
@@ -832,9 +867,10 @@ def update_from_de(st, name, emoji, color, info, inducks_code=None):
     except (requests.RequestException, RuntimeError) as e:
         print(f"   ❌ Édition Discord échouée (on réessaiera) : {e}")
         return False
-    print(f"  ✏️  Message complété avec les infos DE : {name} n°{info['numero']}")
+    print(f"  ✏️  Message mis à jour : {name} n°{info['numero']}")
     st.update({k: info[k] for k in ("numero", "date_mise_en_vente", "date_retrait", "prix", "url")})
-    st.pop("de_pending")
+    if "mlp.fr" not in info["url"]:
+        st.pop("de_pending")
     if images:
         stop_cover_tracking(st)
     else:
@@ -875,7 +911,7 @@ def reveal_magazine_covers(state, magazines):
         images = collect_images(primary, extras)
         if not images:
             continue
-        payload = apply_images(st["pending_payload"], images, st["pending_payload"]["embeds"][0]["url"], bust=True)
+        payload = apply_images(st["pending_payload"], images, st["pending_payload"]["embeds"][0]["url"])
         try:
             _edit_discord(st["message_id"], payload)
         except requests.HTTPError as e:
@@ -1240,8 +1276,10 @@ def main():
         if last_known and same_issue(last_known, numero):
             print(f"  ✔️  Pas de changement (n°{numero})")
             st = state[codif]
-            if st.get("de_pending") and st.get("message_id") and "mlp.fr" not in info["url"]:
-                if update_from_de(st, name, emoji, color, info, ov.get("inducks")):
+            from_de = "mlp.fr" not in info["url"]
+            cover_missing = not st.get("cover_done") and not st.get("cover_pending")
+            if st.get("de_pending") and st.get("message_id") and (from_de or cover_missing):
+                if update_message(st, name, emoji, color, info, ov.get("inducks")):
                     updated = True
             continue
         # Un numéro repris de MLP peut disparaître le temps d'une panne MLP : DE,
@@ -1306,7 +1344,7 @@ def main():
             state[codif].update({"message_id": message_id, "cover_pending": True,
                                  "pending_payload": payload})
         if notify and info.get("de_pending") and message_id:
-            state[codif].update({"message_id": message_id, "de_pending": True})
+            state[codif].update({"message_id": message_id, "de_pending": True, "cover_done": bool(images)})
         updated = True
         if notify:
             # Throttle pour rester sous la limite Discord (~5 webhooks/s).
