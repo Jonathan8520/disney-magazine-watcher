@@ -29,6 +29,7 @@ jobs:
 
       # Récupérer state.json depuis la branche datas
       - name: Get state.json from datas
+        id: state
         run: |
           git fetch origin datas
           git checkout origin/datas -- state.json
@@ -46,8 +47,10 @@ jobs:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
         run: python check_magazines.py
 
-      # Commit state.json sur la branche datas
+      # Commit state.json sur la branche datas, même si le script a échoué : sinon
+      # les notifs déjà parties seraient renvoyées à la run suivante
       - name: Push state.json to datas
+        if: always() && steps.state.outcome == 'success'
         run: |
           cp state.json /tmp/state.json
           git checkout datas

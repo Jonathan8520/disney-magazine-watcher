@@ -3,6 +3,7 @@ import html
 import json
 import os
 import re
+import sys
 import time
 import requests
 from datetime import datetime
@@ -677,8 +678,21 @@ def load_state():
     return {}
 
 def save_state(state):
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
+    # Écriture à côté puis remplacement : une run coupée net ne peut pas laisser
+    # un fichier à moitié écrit.
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, STATE_FILE)
+
+# ── Erreurs ───────────────────────────────────────────────────────────────────
+# Une notif qui n'a pas pu partir ou un plantage n'interrompt pas la run, mais la
+# fait finir en échec : c'est ce qui permet à GitHub de prévenir par e-mail.
+_errors = []
+
+def report_error(message):
+    print(f"  ❌ {message}")
+    _errors.append(message)
 
 # ── Discord ───────────────────────────────────────────────────────────────────
 def attach_images(payload):
@@ -702,19 +716,39 @@ def attach_images(payload):
         embed["image"]["url"] = f"attachment://{filename}"
     return payload, files
 
+def hide_webhook(error):
+    """Texte d'une erreur sans l'adresse du webhook. Les journaux du dépôt sont
+    publics, et GitHub ne masque que l'adresse complète : une erreur réseau n'en
+    cite que le chemin, qui suffit à poster dans le salon."""
+    return re.sub(r"/webhooks/[^\s?'\")]+", "/webhooks/***", str(error))
+
+def webhook_exists():
+    """False seulement si Discord répond que le webhook n'existe plus (supprimé
+    ou remplacé). Un simple raté réseau ne permet pas de conclure."""
+    try:
+        return requests.get(DISCORD_WEBHOOK, timeout=15).status_code not in (401, 404)
+    except requests.RequestException:
+        return True
+
 def _discord_request(method, url, payload, params=None):
     """Envoie au webhook en gérant le rate limit Discord (~5 req/s) :
     retry jusqu'à 4 fois en respectant l'en-tête Retry-After."""
     payload, files = attach_images(payload)
     body = {"data": {"payload_json": json.dumps(payload)}, "files": files} if files else {"json": payload}
     for _ in range(4):
-        r = requests.request(method, url, params=params, timeout=30, **body)
+        try:
+            r = requests.request(method, url, params=params, timeout=30, **body)
+        except (requests.ConnectionError, requests.Timeout) as e:
+            raise type(e)(hide_webhook(e)) from None
         if r.status_code == 429:
             retry_after = float(r.json().get("retry_after", 1))
             print(f"  ⏳ Rate limit Discord, attente {retry_after:.1f}s")
             time.sleep(retry_after + 0.3)
             continue
-        r.raise_for_status()
+        try:
+            r.raise_for_status()
+        except requests.HTTPError as e:
+            raise requests.HTTPError(hide_webhook(e), response=r) from None
         if files:
             hosted = len(re.findall(r'"image": ?\{"url": ?"https://[^"]*discord[^"]*/attachments/', r.text))
             print(f"  📎 {hosted}/{len(files)} image(s) hébergée(s) par Discord")
@@ -1281,7 +1315,7 @@ def check_glenat(state):
                 message_id = send_glenat_discord(item, enrich, kind)
             except Exception as e:
                 # Pas d'enregistrement dans le state : on réessaie à la prochaine run.
-                print(f"   ❌ Erreur Discord Glénat (on réessaiera) : {e}")
+                report_error(f"Notif Glénat non envoyée, on réessaiera ({item['title']}) : {e}")
                 continue
             state[key] = {
                 "title": enrich.get("title") or item["title"],
@@ -1299,6 +1333,7 @@ def check_glenat(state):
                 "message_id": message_id,
             }
             updated = True
+            save_state(state)
             time.sleep(1)
             continue
 
@@ -1309,7 +1344,7 @@ def check_glenat(state):
             try:
                 send_glenat_discord(item, enrich, "released")
             except Exception as e:
-                print(f"   ❌ Erreur Discord Glénat (on réessaiera) : {e}")
+                report_error(f"Notif Glénat non envoyée, on réessaiera ({item['title']}) : {e}")
                 continue
             st["released_at"] = now
             st["date_parution"] = item.get("date")
@@ -1318,6 +1353,7 @@ def check_glenat(state):
             if enrich.get("cover_url"):
                 st["cover_url"] = enrich["cover_url"]
             updated = True
+            save_state(state)
             time.sleep(1)
 
     # Couvertures arrivées après l'annonce (indépendant de la page 1).
@@ -1376,12 +1412,106 @@ def check_health(state):
                 h["message_id"] = _post_discord(build_health_payload(source, h["since"]), wait=True)
                 h["alerted"] = True
             except Exception as e:
-                print(f"   ❌ Alerte non envoyée (on réessaiera) : {e}")
+                report_error(f"Alerte {source} non envoyée, on réessaiera : {e}")
     if not health:
         del state[HEALTH_KEY]
     return updated
 
 # ── Main ──────────────────────────────────────────────────────────────────────
+def check_magazine(state, info):
+    """Compare un magazine au state et notifie s'il y a un nouveau numéro.
+    Retourne True si le state a changé."""
+    codif = info["codif"]
+    ov = OVERRIDES.get(codif, {})
+    name = ov.get("name") or info["site_name"] or f"Magazine {codif}"
+    emoji = ov.get("emoji", DEFAULT_EMOJI)
+    color = ov.get("color", DEFAULT_COLOR)
+
+    print(f"{emoji} {name} (codif {codif})")
+    numero = info["numero"]
+    if not numero:
+        print("  ⚠️  Pas de numéro détecté, skip")
+        return False
+
+    last_known = state.get(codif, {}).get("numero")
+    if last_known and same_issue(last_known, numero):
+        print(f"  ✔️  Pas de changement (n°{numero})")
+        st = state[codif]
+        from_de = "mlp.fr" not in info["url"]
+        cover_missing = not st.get("cover_done") and not st.get("cover_pending")
+        if st.get("de_pending") and st.get("message_id") and (from_de or cover_missing):
+            return update_message(st, name, emoji, color, info, ov.get("inducks"))
+        return False
+    # Un numéro repris de MLP peut disparaître le temps d'une panne MLP : DE,
+    # en retard, ressort alors l'ancien, qu'il ne faut pas renotifier.
+    if last_known and is_older_issue(info, state[codif]):
+        print(f"  ⏪ n°{numero} antérieur au n°{last_known} déjà connu, ignoré")
+        return False
+
+    print(f"  🆕 Nouveau numéro : n°{numero} (précédent : {last_known})")
+    # Enrichissement MLP : on l'interroge systématiquement à la notif pour
+    # avoir date_retrait (DE ne l'a pas) ET corriger le prix (DE est parfois
+    # désynchro — ex: JdM affiché 4,9€ alors que le vrai prix MLP est 5,9€).
+    # Garde-fou : on ne copie depuis MLP que si la base numérique correspond
+    # (DE="3858" ou "3858-3859" ↔ MLP="3858H" : même magazine, prix valide ;
+    # mais si MLP est en retard et renvoie 3856, on ne mélange pas).
+    mlp_info = fetch_mlp_product(codif) if "mlp.fr" not in info["url"] else None
+    mlp_match = mlp_info if (mlp_info and same_issue(mlp_info.get("numero"), numero)) else None
+    if mlp_match:
+        if not info.get("date_retrait"):
+            info["date_retrait"] = mlp_info.get("date_retrait")
+        if mlp_info.get("prix"):
+            info["prix"] = mlp_info["prix"]
+    elif mlp_info:
+        print(f"  ⚠️  MLP renvoie n°{mlp_info.get('numero')} ≠ DE n°{numero} — pas d'enrichissement")
+    # Numéro déjà retiré de la vente : on enregistre dans le state pour garder
+    # la trace, mais on ne notifie pas (analogue au filtre 'Trop vieux' DE,
+    # appliqué au flux MLP qui ne pré-filtre pas).
+    notify = True
+    retrait = _parse_fr(info.get("date_retrait"))
+    if retrait and retrait < datetime.now().date():
+        notify = False
+        print(f"  🔇 Périmé ({info['date_retrait']}) — ajouté au state sans notif")
+    message_id = payload = None
+    images = []
+    if notify:
+        # Couverture DE (ou MLP pour les titres MLP-only), MLP en secours,
+        # puis les visuels supplémentaires MLP (dos, contenu des packs…).
+        primary = [info.get("cover_url")] + ([mlp_match.get("cover_url")] if mlp_match else [])
+        extras = list(info.get("extra_images") or []) + (list(mlp_match.get("extra_images") or []) if mlp_match else [])
+        images = find_images(codif, numero, primary, extras)
+        if not images:
+            print("  ⏳ Couverture pas encore publiée — notif sans image, ajout dès qu'elle arrive")
+        try:
+            message_id, payload = send_discord(name, emoji, color, info,
+                                               inducks_code=ov.get("inducks"), images=images)
+        except Exception as e:
+            report_error(f"Notif non envoyée, on réessaiera ({name} n°{numero}) : {e}")
+            return False
+    state[codif] = {
+        "name": name,
+        "numero": numero,
+        "date_mise_en_vente": info["date_mise_en_vente"],
+        "date_retrait": info["date_retrait"],
+        "prix": info.get("prix"),
+        "url": info["url"],
+        "inducks_url": build_inducks_url(ov.get("inducks"), numero),
+        "detected_at": datetime.utcnow().isoformat(),
+    }
+    if notify and not images and message_id:
+        # Couverture en attente : on garde de quoi éditer le message plus tard.
+        state[codif].update({"message_id": message_id, "cover_pending": True,
+                             "pending_payload": payload})
+    if notify and info.get("de_pending") and message_id:
+        state[codif].update({"message_id": message_id, "de_pending": True, "cover_done": bool(images)})
+    if notify:
+        # Enregistré tout de suite : si la run plante plus loin, la suivante ne
+        # renverra pas cette notif.
+        save_state(state)
+        # Throttle pour rester sous la limite Discord (~5 webhooks/s).
+        time.sleep(1)
+    return True
+
 def main():
     # Heures calmes : on quitte avant tout, sans même charger l'état (la
     # première run en sortie de plage repèrera les nouveautés de la nuit).
@@ -1391,6 +1521,10 @@ def main():
     if in_quiet:
         print(f"😴 Heures calmes ({QUIET_START}h-{QUIET_END}h Paris, il est {hour}h) — run sautée.")
         return
+
+    if not webhook_exists():
+        sys.exit("❌ Le webhook Discord n'existe plus : mettre à jour le secret DISCORD_WEBHOOK. "
+                 "Rien n'est perdu, les nouveautés partiront ensuite.")
 
     state = load_state()
     updated = False
@@ -1403,112 +1537,30 @@ def main():
         updated = True
     print(f"   {len(magazines)} magazines trouvés\n")
 
+    # Chaque magazine est isolé : des données illisibles sur l'un ne doivent pas
+    # empêcher de notifier les autres.
     for info in magazines:
-        codif = info["codif"]
-        ov = OVERRIDES.get(codif, {})
-        name = ov.get("name") or info["site_name"] or f"Magazine {codif}"
-        emoji = ov.get("emoji", DEFAULT_EMOJI)
-        color = ov.get("color", DEFAULT_COLOR)
-
-        print(f"{emoji} {name} (codif {codif})")
-        numero = info["numero"]
-        if not numero:
-            print("  ⚠️  Pas de numéro détecté, skip")
-            continue
-
-        last_known = state.get(codif, {}).get("numero")
-        if last_known and same_issue(last_known, numero):
-            print(f"  ✔️  Pas de changement (n°{numero})")
-            st = state[codif]
-            from_de = "mlp.fr" not in info["url"]
-            cover_missing = not st.get("cover_done") and not st.get("cover_pending")
-            if st.get("de_pending") and st.get("message_id") and (from_de or cover_missing):
-                if update_message(st, name, emoji, color, info, ov.get("inducks")):
-                    updated = True
-            continue
-        # Un numéro repris de MLP peut disparaître le temps d'une panne MLP : DE,
-        # en retard, ressort alors l'ancien, qu'il ne faut pas renotifier.
-        if last_known and is_older_issue(info, state[codif]):
-            print(f"  ⏪ n°{numero} antérieur au n°{last_known} déjà connu, ignoré")
-            continue
-
-        print(f"  🆕 Nouveau numéro : n°{numero} (précédent : {last_known})")
-        # Enrichissement MLP : on l'interroge systématiquement à la notif pour
-        # avoir date_retrait (DE ne l'a pas) ET corriger le prix (DE est parfois
-        # désynchro — ex: JdM affiché 4,9€ alors que le vrai prix MLP est 5,9€).
-        # Garde-fou : on ne copie depuis MLP que si la base numérique correspond
-        # (DE="3858" ou "3858-3859" ↔ MLP="3858H" : même magazine, prix valide ;
-        # mais si MLP est en retard et renvoie 3856, on ne mélange pas).
-        mlp_info = fetch_mlp_product(codif) if "mlp.fr" not in info["url"] else None
-        mlp_match = mlp_info if (mlp_info and same_issue(mlp_info.get("numero"), numero)) else None
-        if mlp_match:
-            if not info.get("date_retrait"):
-                info["date_retrait"] = mlp_info.get("date_retrait")
-            if mlp_info.get("prix"):
-                info["prix"] = mlp_info["prix"]
-        elif mlp_info:
-            print(f"  ⚠️  MLP renvoie n°{mlp_info.get('numero')} ≠ DE n°{numero} — pas d'enrichissement")
-        # Numéro déjà retiré de la vente : on enregistre dans le state pour garder
-        # la trace, mais on ne notifie pas (analogue au filtre 'Trop vieux' DE,
-        # appliqué au flux MLP qui ne pré-filtre pas).
-        notify = True
-        if info.get("date_retrait"):
-            d, m, y = info["date_retrait"].split("/")
-            if datetime(int(y), int(m), int(d)).date() < datetime.now().date():
-                notify = False
-                print(f"  🔇 Périmé ({info['date_retrait']}) — ajouté au state sans notif")
-        message_id = payload = None
-        images = []
-        if notify:
-            # Couverture DE (ou MLP pour les titres MLP-only), MLP en secours,
-            # puis les visuels supplémentaires MLP (dos, contenu des packs…).
-            primary = [info.get("cover_url")] + ([mlp_match.get("cover_url")] if mlp_match else [])
-            extras = list(info.get("extra_images") or []) + (list(mlp_match.get("extra_images") or []) if mlp_match else [])
-            images = find_images(codif, numero, primary, extras)
-            if not images:
-                print("  ⏳ Couverture pas encore publiée — notif sans image, ajout dès qu'elle arrive")
-            try:
-                message_id, payload = send_discord(name, emoji, color, info,
-                                                   inducks_code=ov.get("inducks"), images=images)
-            except Exception as e:
-                print(f"  ❌ Erreur Discord : {e}")
-                continue
-        state[codif] = {
-            "name": name,
-            "numero": numero,
-            "date_mise_en_vente": info["date_mise_en_vente"],
-            "date_retrait": info["date_retrait"],
-            "prix": info.get("prix"),
-            "url": info["url"],
-            "inducks_url": build_inducks_url(ov.get("inducks"), numero),
-            "detected_at": datetime.utcnow().isoformat(),
-        }
-        if notify and not images and message_id:
-            # Couverture en attente : on garde de quoi éditer le message plus tard.
-            state[codif].update({"message_id": message_id, "cover_pending": True,
-                                 "pending_payload": payload})
-        if notify and info.get("de_pending") and message_id:
-            state[codif].update({"message_id": message_id, "de_pending": True, "cover_done": bool(images)})
-        updated = True
-        if notify:
-            # Throttle pour rester sous la limite Discord (~5 webhooks/s).
-            time.sleep(1)
+        try:
+            if check_magazine(state, info):
+                updated = True
+        except Exception as e:
+            report_error(f"Erreur inattendue sur le codif {info.get('codif')} : {e!r}")
 
     # Couvertures arrivées après coup : édition silencieuse des notifs envoyées
-    # sans image. Isolé : une erreur ici ne doit pas faire échouer la run.
+    # sans image. Isolé : une erreur ici ne doit pas interrompre la run.
     try:
         if reveal_magazine_covers(state, magazines):
             updated = True
     except Exception as e:
-        print(f"⚠️  Suivi des couvertures ignoré (erreur inattendue) : {e}")
+        report_error(f"Suivi des couvertures ignoré (erreur inattendue) : {e!r}")
 
     # BD Disney chez Glénat (même webhook, même state.json). Isolé du flux
-    # magazines : une erreur ici ne doit jamais faire échouer la run principale.
+    # magazines : une erreur ici ne doit pas interrompre la run.
     try:
         if check_glenat(state):
             updated = True
     except Exception as e:
-        print(f"⚠️  Bloc Glénat ignoré (erreur inattendue) : {e}")
+        report_error(f"Bloc Glénat ignoré (erreur inattendue) : {e!r}")
         _sources["Glénat"] = False
 
     if check_health(state):
@@ -1519,6 +1571,9 @@ def main():
         print("\n💾 State mis à jour.")
     else:
         print("\n✅ Aucun nouveau numéro détecté.")
+
+    if _errors:
+        sys.exit(f"\n❌ {len(_errors)} erreur(s) pendant la run :\n- " + "\n- ".join(_errors))
 
 if __name__ == "__main__":
     main()

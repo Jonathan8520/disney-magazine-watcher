@@ -73,6 +73,7 @@ Dans l'onglet **Actions** → **Disney Magazine Watcher** → **Run workflow**
 - Si la couverture n'est pas encore publiée (MLP sert « Visuel en cours de publication »), la notif part sans image et le message est **édité en silence** dès que la vraie couverture arrive (suivi arrêté à la relève)
 - En complément, il surveille les **BD Disney chez Glénat** (voir la section dédiée ci-dessus) sur le même webhook
 - Le `state.json` est automatiquement mis à jour et commité sur la branche `datas` (le code reste propre sur `main`)
+- Si une notification ne peut pas partir, si le webhook a été supprimé ou si le script plante, la run finit **en échec** (e-mail de GitHub, selon tes réglages) ; ce qui a déjà été envoyé est enregistré et n'est pas renvoyé
 - Throttle 1s + retry automatique sur 429 pour respecter la limite Discord (~5 webhooks/s)
 
 ## Personnaliser un magazine
