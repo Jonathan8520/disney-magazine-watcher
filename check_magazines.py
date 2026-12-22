@@ -77,6 +77,21 @@ SKIP_CODIFS = {
 # entrer en collision avec les codifs (numériques) ni les clés `glenat:`.
 NOT_DISNEY_KEY = "_not_disney"
 
+# Surveillance des sources : un site qui change de mise en page répond toujours,
+# mais on n'y reconnaît plus rien, et la run ressemble à une run sans nouveauté.
+# Après ALERT_AFTER runs de suite sans aucun résultat, on prévient sur Discord,
+# une seule fois par panne. Clé de state.json : {source: {since, runs, message_id}}.
+HEALTH_KEY = "_health"
+ALERT_AFTER = 3
+# Sources surveillées : (ce qu'on n'y trouve plus, ce qui se passe en attendant).
+SOURCES = {
+    "Direct Éditeurs": ("aucun magazine", "Les sorties sont suivies avec MLP seulement."),
+    "MLP": ("aucun magazine", "Seuls les titres présents chez Direct Éditeurs sont suivis."),
+    "Glénat": ("aucun album", "Les annonces et les sorties de BD ne sont plus suivies."),
+}
+# Résultat de la run en cours : {source: True si elle a renvoyé quelque chose}.
+_sources = {}
+
 # Codifs qui paraissent systématiquement par lots de deux numéros (bi-issue).
 # Quand DE/MLP ne publient que la forme simple N (oubli éditeur), on synthétise
 # N-(N+1) pour rester sur la forme canonique et éviter de manquer la notif.
@@ -384,17 +399,50 @@ def prefer_newer_mlp(de_results, mlp_index):
         mlp_info["de_pending"] = True
         de_results[codif] = mlp_info
 
+def known_de_titles(state):
+    """Derniers numéros connus des titres suivis chez DE, au format de
+    discover_de(). Remplace DE quand il ne répond plus : prefer_newer_mlp() y
+    ajoute les parutions plus récentes, et le reste ressort « sans changement »."""
+    return {
+        codif: {
+            "codif": codif,
+            "site_name": st.get("name") or "",
+            "numero": st["numero"],
+            "date_mise_en_vente": st.get("date_mise_en_vente"),
+            "date_retrait": st.get("date_retrait"),
+            "prix": st.get("prix"),
+            "expired_on": None,
+            "cover_url": None,
+            "url": st["url"],
+            "slug": "",
+        }
+        for codif, st in state.items()
+        if codif.isdigit() and st.get("numero") and st.get("url")
+        # Les titres suivis chez MLP seulement passent par la découverte MLP.
+        and ("mlp.fr" not in st["url"] or st.get("de_pending"))
+    }
+
 def discover(state=None):
     """Découverte hybride : Direct Éditeurs (riche, structuré) + MLP en complément
     pour les magazines que DE n'indexe pas (ex: Picsou Soir, Destin de Picsou).
     Les codifs uniquement présents sur MLP sont enrichis via fetch_mlp_product, et
-    ceux dont DE n'a pas encore le dernier numéro sont repris de MLP.
+    ceux dont DE n'a pas encore le dernier numéro sont repris de MLP. Si DE est en
+    panne ou illisible, le state et MLP prennent le relais.
 
     `state` sert de mémoire : les codifs déjà connus (déjà notifiés) échappent au
     garde-fou Disney, et les codifs écartés y sont mémorisés (cache négatif)."""
     state = {} if state is None else state
-    de_results = discover_de()
+    try:
+        de_results = discover_de()
+    except Exception as e:
+        print(f"⚠️  discover_de échoué : {e}")
+        de_results = {}
+    _sources["Direct Éditeurs"] = any(i.get("numero") for i in de_results.values())
+    if not _sources["Direct Éditeurs"]:
+        print("⚠️  Rien d'exploitable chez Direct Éditeurs : relais par MLP")
+        de_results = known_de_titles(state)
     mlp_index = discover_mlp()
+    _sources["MLP"] = any(numero for numero, _ in mlp_index.values())
     for fam in MLP_FAMILIES:
         mlp_index.update(discover_mlp_family(fam))
     mlp_codifs = set(mlp_index)
@@ -1177,7 +1225,10 @@ def check_glenat(state):
     Clés `glenat:<EAN>`. 1er run (aucune clé glenat:) = seed silencieux."""
     print("\n📚 Découverte des BD Disney (Glénat)…")
     items = discover_glenat()
-    if not items:
+    # Des cartes sans aucune date = page illisible : les traiter classerait en
+    # silence les nouveaux albums dans le fonds de catalogue.
+    _sources["Glénat"] = any(i.get("date") for i in items)
+    if not _sources["Glénat"]:
         print("   (aucune carte récupérée — state Glénat inchangé)")
         return False
     print(f"   {len(items)} BD Disney en page 1")
@@ -1226,13 +1277,12 @@ def check_glenat(state):
                 continue
             enrich = fetch_glenat_product(item["url"], item.get("date"))
             print(f"   🆕 {item['title']} ({item['ean']}) → {kind}")
-            message_id = None
             try:
                 message_id = send_glenat_discord(item, enrich, kind)
-                sent = True
             except Exception as e:
-                print(f"   ❌ Erreur Discord Glénat : {e}")
-                sent = False
+                # Pas d'enregistrement dans le state : on réessaie à la prochaine run.
+                print(f"   ❌ Erreur Discord Glénat (on réessaiera) : {e}")
+                continue
             state[key] = {
                 "title": enrich.get("title") or item["title"],
                 "serie": enrich.get("serie"),
@@ -1249,8 +1299,7 @@ def check_glenat(state):
                 "message_id": message_id,
             }
             updated = True
-            if sent:
-                time.sleep(1)
+            time.sleep(1)
             continue
 
         # ── Album connu : notif « sortie » quand la date est atteinte ────────
@@ -1260,7 +1309,8 @@ def check_glenat(state):
             try:
                 send_glenat_discord(item, enrich, "released")
             except Exception as e:
-                print(f"   ❌ Erreur Discord Glénat : {e}")
+                print(f"   ❌ Erreur Discord Glénat (on réessaiera) : {e}")
+                continue
             st["released_at"] = now
             st["date_parution"] = item.get("date")
             if enrich.get("prix"):
@@ -1274,6 +1324,61 @@ def check_glenat(state):
     if not seeding and reveal_glenat_covers(state):
         updated = True
 
+    return updated
+
+# ── Surveillance des sources ──────────────────────────────────────────────────
+def build_health_payload(source, since, recovered=False):
+    """Alerte « source muette », ou sa version éditée une fois la source revenue."""
+    missing, meanwhile = SOURCES[source]
+    since_fr = datetime.fromisoformat(since).astimezone(QUIET_TZ).strftime("%d/%m/%Y à %Hh%M")
+    if recovered:
+        back = datetime.now(QUIET_TZ).strftime("%d/%m/%Y à %Hh%M")
+        content = f"✅ **{source} fonctionne de nouveau**"
+        text, color = f"En panne du {since_fr} au {back}.", 0x2ECC71
+    else:
+        content = f"⚠️ **{source} ne donne plus rien**"
+        text = (f"Le bot n'y trouve {missing} depuis le {since_fr}. Le site est en panne, "
+                f"ou il a changé et le script est à adapter.\n{meanwhile}")
+        color = 0xE67E22
+    return {"content": content, "embeds": [{"description": text, "color": color}]}
+
+def check_health(state):
+    """Prévient quand une source ne renvoie plus rien ALERT_AFTER runs de suite.
+    Une seule alerte par panne ; au retour de la source, le message est ÉDITÉ
+    (aucune nouvelle notif). Retourne True si le state a changé."""
+    health = state.setdefault(HEALTH_KEY, {})
+    updated = False
+    for source, ok in _sources.items():
+        h = health.get(source)
+        if ok:
+            if not h:
+                continue
+            if h.get("message_id"):
+                try:
+                    _edit_discord(h["message_id"], build_health_payload(source, h["since"], recovered=True))
+                except Exception as e:
+                    # Sans importance : l'alerte reste affichée telle quelle.
+                    print(f"⚠️  Alerte {source} non mise à jour : {e}")
+            print(f"✅ {source} fonctionne de nouveau")
+            del health[source]
+            updated = True
+            continue
+        if h and h.get("alerted"):
+            print(f"⚠️  {source} toujours muet (alerte déjà envoyée)")
+            continue
+        if not h:
+            h = health[source] = {"since": datetime.now(QUIET_TZ).isoformat(timespec="seconds"), "runs": 0}
+        h["runs"] += 1
+        updated = True
+        print(f"⚠️  {source} ne renvoie rien ({h['runs']} run(s) de suite)")
+        if h["runs"] >= ALERT_AFTER:
+            try:
+                h["message_id"] = _post_discord(build_health_payload(source, h["since"]), wait=True)
+                h["alerted"] = True
+            except Exception as e:
+                print(f"   ❌ Alerte non envoyée (on réessaiera) : {e}")
+    if not health:
+        del state[HEALTH_KEY]
     return updated
 
 # ── Main ──────────────────────────────────────────────────────────────────────
@@ -1404,6 +1509,10 @@ def main():
             updated = True
     except Exception as e:
         print(f"⚠️  Bloc Glénat ignoré (erreur inattendue) : {e}")
+        _sources["Glénat"] = False
+
+    if check_health(state):
+        updated = True
 
     if updated:
         save_state(state)
